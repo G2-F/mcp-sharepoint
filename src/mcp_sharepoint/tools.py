@@ -22,11 +22,18 @@ def _handle_sp_operation(func):
     return wrapper
 
 def _file_success_response(file_obj, message: str) -> Dict[str, Any]:
-    """Standard success response for file operations"""
+    """Standard success response for file operations.
+
+    Explicitly loads only required properties to avoid datetime comparison
+    issues in the Office365 library when it lazy-loads all properties.
+    """
+    # Load only the properties we need to avoid datetime comparison issues
+    sp_context.load(file_obj, ["Name", "ServerRelativeUrl"])
+    sp_context.execute_query()
     return {
         "success": True,
         "message": message,
-        "file": {"name": file_obj.name, "url": file_obj.serverRelativeUrl}
+        "file": {"name": file_obj.name, "url": file_obj.properties.get("ServerRelativeUrl")}
     }
 
 # Tool implementations
@@ -56,16 +63,16 @@ async def create_folder(folder_name: str, parent_folder: Optional[str] = None):
     """Create a new folder in the specified directory or root if not specified"""
     parent_path = _get_path(parent_folder or "")
     logger.info(f"Creating folder '{folder_name}' in {parent_folder or 'root directory'}")
-    
+
     # Check for existing folder
     if any(f["name"] == folder_name for f in list_folders(parent_folder)):
         return {"success": False, "message": f"Folder {folder_name} already exists"}
-    
+
     # Create folder
     parent = sp_context.web.get_folder_by_server_relative_url(parent_path)
     new_folder = parent.folders.add(folder_name)
     sp_context.execute_query()
-    
+
     return _file_success_response(new_folder, f"Folder {folder_name} created successfully")
 
 @mcp.tool(name="Upload_Document", description="Upload a new file to a SharePoint directory")
