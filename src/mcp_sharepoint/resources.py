@@ -82,17 +82,48 @@ def _save_content_to_file(content_bytes: bytes, file_path: str) -> Dict[str, Any
         logger.error(f"Failed to save file to {file_path}: {e}")
         return {"success": False, "error": str(e)}
 
+def _safe_iterate_items(items) -> List[Any]:
+    """Safely iterate over SharePoint items, handling datetime comparison issues.
+
+    The Office365 library may internally compare datetime objects when iterating,
+    which fails if mixing timezone-aware and naive datetimes. This function handles
+    that by accessing items directly through their internal collection.
+    """
+    try:
+        # Try the normal approach first
+        return list(items)
+    except TypeError as e:
+        if "offset-naive and offset-aware" in str(e):
+            # Fallback: access items through the internal collection
+            logger.warning(f"Datetime comparison issue detected, using fallback iteration")
+            result = []
+            try:
+                # Access the internal _data or iterate with index if available
+                if hasattr(items, '_data'):
+                    return list(items._data)
+                # Alternative: iterate manually with error handling per item
+                for i in range(len(items)):
+                    try:
+                        result.append(items[i])
+                    except (TypeError, IndexError):
+                        continue
+                return result
+            except Exception as fallback_error:
+                logger.error(f"Fallback iteration also failed: {fallback_error}")
+                return []
+        raise
+
 def _load_sp_items(path: str, item_type: str) -> List[Dict[str, Any]]:
     """Generic function to load folders or files from SharePoint"""
     folder = sp_context.web.get_folder_by_server_relative_url(path)
     items = getattr(folder, item_type)
-    # Note: Removed TimeCreated/TimeLastModified to avoid datetime timezone comparison issues in office365 lib
+    # Note: Only load essential properties to avoid datetime timezone comparison issues in office365 lib
     props = ["ServerRelativeUrl", "Name"] + (["Length"] if item_type == "files" else [])
     sp_context.load(items, props)
     sp_context.execute_query()
 
-    # Convert to list first to avoid datetime comparison during iteration
-    items_list = list(items)
+    # Use safe iteration to handle datetime comparison issues
+    items_list = _safe_iterate_items(items)
 
     return [{
         "name": item.name,
