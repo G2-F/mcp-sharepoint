@@ -1,9 +1,25 @@
 import os, logging, json, webbrowser
+from datetime import datetime, timezone
 from pathlib import Path
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 from office365.sharepoint.client_context import ClientContext
 from office365.runtime.auth.client_credential import ClientCredential
+from office365.runtime.auth import authentication_context
+
+# Monkey-patch the Office365 library to fix datetime comparison bug
+# The library initializes _token_expires with timezone-naive datetime.max
+# but compares it with timezone-aware datetime.now(timezone.utc)
+_original_init = authentication_context.AuthenticationContext.__init__
+
+def _patched_init(self, *args, **kwargs):
+    _original_init(self, *args, **kwargs)
+    # Replace naive datetime.max with timezone-aware version
+    self._token_expires = datetime.max.replace(tzinfo=timezone.utc)
+
+authentication_context.AuthenticationContext.__init__ = _patched_init
+logger_init = logging.getLogger('mcp_sharepoint')
+logger_init.info("Applied monkey-patch for Office365 datetime comparison bug")
 
 # MSAL for OAuth device code flow
 try:

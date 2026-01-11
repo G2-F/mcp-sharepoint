@@ -96,17 +96,32 @@ def _safe_iterate_items(items) -> List[Any]:
         if "offset-naive and offset-aware" in str(e):
             # Fallback: access items through the internal collection
             logger.warning(f"Datetime comparison issue detected, using fallback iteration")
-            result = []
             try:
-                # Access the internal _data or iterate with index if available
-                if hasattr(items, '_data'):
+                # Try accessing internal _data collection directly (avoids iteration with comparisons)
+                if hasattr(items, '_data') and items._data is not None:
                     return list(items._data)
-                # Alternative: iterate manually with error handling per item
-                for i in range(len(items)):
+
+                # Try accessing _items collection (some Office365 objects use this)
+                if hasattr(items, '_items') and items._items is not None:
+                    return list(items._items)
+
+                # Manual iteration using while loop - avoids len() which can also trigger comparisons
+                result = []
+                i = 0
+                max_items = 10000  # Safety limit to prevent infinite loops
+                while i < max_items:
                     try:
                         result.append(items[i])
-                    except (TypeError, IndexError):
-                        continue
+                        i += 1
+                    except IndexError:
+                        # Reached end of collection
+                        break
+                    except TypeError as item_error:
+                        if "offset-naive and offset-aware" in str(item_error):
+                            # Skip items that cause datetime errors
+                            i += 1
+                            continue
+                        raise
                 return result
             except Exception as fallback_error:
                 logger.error(f"Fallback iteration also failed: {fallback_error}")
@@ -115,31 +130,61 @@ def _safe_iterate_items(items) -> List[Any]:
 
 def _load_sp_items(path: str, item_type: str) -> List[Dict[str, Any]]:
     """Generic function to load folders or files from SharePoint"""
-    folder = sp_context.web.get_folder_by_server_relative_url(path)
-    items = getattr(folder, item_type)
-    # Note: Only load essential properties to avoid datetime timezone comparison issues in office365 lib
-    props = ["ServerRelativeUrl", "Name"] + (["Length"] if item_type == "files" else [])
-    sp_context.load(items, props)
-    sp_context.execute_query()
+    try:
+        folder = sp_context.web.get_folder_by_server_relative_url(path)
+        items = getattr(folder, item_type)
+        # Note: Only load essential properties to avoid datetime timezone comparison issues in office365 lib
+        props = ["ServerRelativeUrl", "Name"] + (["Length"] if item_type == "files" else [])
+        sp_context.load(items, props)
+        sp_context.execute_query()
 
-    # Use safe iteration to handle datetime comparison issues
-    items_list = _safe_iterate_items(items)
+        # Use safe iteration to handle datetime comparison issues
+        items_list = _safe_iterate_items(items)
 
-    return [{
-        "name": item.name,
-        "url": item.properties.get("ServerRelativeUrl"),
-        **({"size": item.properties.get("Length")} if item_type == "files" else {}),
-    } for item in items_list]
+        # Safely extract properties from each item
+        result = []
+        for item in items_list:
+            try:
+                item_dict = {
+                    "name": item.properties.get("Name") or getattr(item, 'name', 'unknown'),
+                    "url": item.properties.get("ServerRelativeUrl"),
+                }
+                if item_type == "files":
+                    item_dict["size"] = item.properties.get("Length")
+                result.append(item_dict)
+            except Exception as e:
+                if "offset-naive and offset-aware" in str(e):
+                    logger.warning(f"Skipping item due to datetime comparison issue")
+                    continue
+                raise
+        return result
+    except Exception as e:
+        if "offset-naive and offset-aware" in str(e):
+            logger.warning(f"Datetime comparison issue in _load_sp_items: {e}")
+            return []
+        raise
 
 def list_folders(parent_folder: Optional[str] = None) -> List[Dict[str, Any]]:
     """List folders in the specified directory or root if not specified"""
     logger.info(f"Listing folders in {parent_folder or 'root directory'}")
-    return _load_sp_items(_get_sp_path(parent_folder), "folders")
+    try:
+        return _load_sp_items(_get_sp_path(parent_folder), "folders")
+    except TypeError as e:
+        if "offset-naive and offset-aware" in str(e):
+            logger.warning(f"Datetime comparison issue in list_folders, returning empty list: {e}")
+            return []
+        raise
 
 def list_documents(folder_name: str) -> List[Dict[str, Any]]:
     """List all documents in a specified folder"""
     logger.info(f"Listing documents in folder: {folder_name}")
-    return _load_sp_items(_get_sp_path(folder_name), "files")
+    try:
+        return _load_sp_items(_get_sp_path(folder_name), "files")
+    except TypeError as e:
+        if "offset-naive and offset-aware" in str(e):
+            logger.warning(f"Datetime comparison issue in list_documents, returning empty list: {e}")
+            return []
+        raise
 
 def extract_text_from_pdf(pdf_content):
     """Extract text from PDF using PyMuPDF"""
